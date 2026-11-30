@@ -1,44 +1,54 @@
-"""연결별 블로킹 recv와 송신 큐를 처리한다."""
+"""연결별 수신과 송신을 asyncio 작업으로 처리한다."""
 
-from queue import Queue
-from socket import SHUT_RDWR
-from threading import Thread
+import asyncio
 
-from common.protocol import encode_line, read_lines
+from common.protocol import encode_line
 from server.commands import process_request
 from server.state import Session
 
+MAX_PENDING_MESSAGES = 100
 
-def shutdown(sock):
+
+async def send_pending(writer, outgoing):
     try:
-        sock.shutdown(SHUT_RDWR)
-    except OSError:
-        pass
-
-
-def send_pending(sock, outgoing):
-    try:
-        while (line := outgoing.get()) is not None:
-            sock.sendall(encode_line(line))
+        while True:
+            line = await outgoing.get()
+            writer.write(encode_line(line))
+            await writer.drain()
     except (OSError, ValueError):
-        shutdown(sock)
+        writer.transport.abort()
 
 
-def handle_client(sock, state):
-    outgoing = Queue()
-    session = Session(outgoing.put)
-    sender = Thread(target=send_pending, args=(sock, outgoing), daemon=True)
-    sender.start()
+async def handle_client(reader, writer, state):
+    outgoing = asyncio.Queue(maxsize=MAX_PENDING_MESSAGES)
 
-    with sock:
+    def enqueue(line):
+        if writer.is_closing():
+            return
         try:
-            for line in read_lines(sock):
-                if not process_request(state, session, line):
-                    break
-        except (OSError, ValueError):
-            pass
-        finally:
-            state.disconnect(session)
-            outgoing.put(None)
-            shutdown(sock)
-            sender.join()
+            outgoing.put_nowait(line)
+        except asyncio.QueueFull:
+            # 이 연결의 버퍼만 버리고 닫는다. 다른 연결은 계속 처리한다.
+            writer.transport.abort()
+
+    session = Session(enqueue, socket=writer.get_extra_info("socket"))
+    sender = asyncio.create_task(send_pending(writer, outgoing))
+    try:
+        while not writer.is_closing():
+            raw = await reader.readuntil(b"\n")
+            line = raw[:-1].removesuffix(b"\r").decode("utf-8")
+            if not process_request(state, session, line):
+                break
+            # 수신 버퍼에 여러 줄이 있어도 송신과 다른 연결에 실행 기회를 준다.
+            await asyncio.sleep(0)
+    except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+        pass
+    finally:
+        state.disconnect(session)
+        sender.cancel()
+        writer.close()
+        await asyncio.gather(sender, return_exceptions=True)
+        try:
+            await asyncio.wait_for(writer.wait_closed(), timeout=2)
+        except (OSError, asyncio.TimeoutError):
+            writer.transport.abort()

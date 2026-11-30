@@ -1,14 +1,14 @@
-"""접속자와 방의 참여 상태. 명령과 연결 정리는 같은 잠금으로 보호한다."""
+"""이벤트 루프에서 관리하는 접속자와 방의 참여 상태."""
 
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 import json
-from threading import Lock
-from typing import Callable
 
 
 @dataclass(eq=False)
 class Session:
     send: Callable[[str], None]
+    socket: Hashable
     user_id: str | None = None
     room: str | None = None
 
@@ -16,8 +16,7 @@ class Session:
 @dataclass
 class ChatState:
     users: dict[str, Session] = field(default_factory=dict)
-    rooms: dict[str, set[str]] = field(default_factory=dict)
-    lock: Lock = field(default_factory=Lock)
+    rooms: dict[str, dict[Hashable, Session]] = field(default_factory=dict)
 
     def register(self, session, user_id):
         if session.user_id is not None:
@@ -33,7 +32,7 @@ class ChatState:
         # 조회 결과도 한 줄 메시지의 크기 제한 안에 유지한다.
         if len(self.rooms) >= 100:
             return "Room_Limit"
-        self.rooms[name] = set()
+        self.rooms[name] = {}
 
     def list_rooms(self):
         return json.dumps(sorted(self.rooms), ensure_ascii=False)
@@ -43,22 +42,21 @@ class ChatState:
             return "Already_In_Room"
         if name not in self.rooms:
             return "No_Such_Room"
-        self.rooms[name].add(session.user_id)
+        self.rooms[name][session.socket] = session
         session.room = name
 
     def leave(self, session):
         if session.room is None:
             return "Need_Room"
-        self.rooms[session.room].remove(session.user_id)
+        del self.rooms[session.room][session.socket]
         session.room = None
 
     def peers(self, session):
-        return (self.users[user_id] for user_id in self.rooms[session.room]
-                if user_id != session.user_id)
+        return (peer for socket, peer in self.rooms[session.room].items()
+                if socket is not session.socket)
 
     def disconnect(self, session):
-        with self.lock:
-            if session.user_id is not None:
-                self.leave(session)
-                del self.users[session.user_id]
-                session.user_id = None
+        if session.user_id is not None:
+            self.leave(session)
+            del self.users[session.user_id]
+            session.user_id = None

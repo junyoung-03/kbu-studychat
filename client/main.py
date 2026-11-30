@@ -80,6 +80,10 @@ class ChatApp:
             if isinstance(self.view, ChatView):
                 self.view.append(code, data)
             return
+        if kind == "Event":
+            if code == "ROOMS" and isinstance(self.view, LobbyView):
+                self.view.show_rooms(json.loads(data))
+            return
         if self.pending is None:
             return
         command, args = self.pending
@@ -99,7 +103,6 @@ class ChatApp:
             self.view.show_rooms(json.loads(data))
         elif command == "CREATE":
             self.status.set(f"{args[0]} 방을 만들었습니다. 목록에서 선택해 입장하세요.")
-            self.request("LIST")
         elif command == "JOIN":
             self.room = args[0]
             self.show(ChatView)

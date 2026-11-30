@@ -1,19 +1,23 @@
-"""서버를 실행하고, 접속마다 수신 담당 스레드를 시작한다."""
+"""하나의 asyncio 이벤트 루프에서 TCP 연결을 처리한다."""
 
 import argparse
-import socket
-from threading import Thread
+import asyncio
+from functools import partial
 
-from common.protocol import PORT
+from common.protocol import MAX_LINE, PORT
 from server.connection import handle_client
 from server.state import ChatState
 
 
-def serve(listener):
-    state = ChatState()
-    while True:
-        conn, _ = listener.accept()
-        Thread(target=handle_client, args=(conn, state), daemon=True).start()
+async def start_server(host, port):
+    handle_connection = partial(handle_client, state=ChatState())
+    return await asyncio.start_server(handle_connection, host, port, limit=MAX_LINE - 1)
+
+
+async def serve(host, port):
+    async with await start_server(host, port) as server:
+        print(f"스터디 채팅 서버 {host}:{port}", flush=True)
+        await server.serve_forever()
 
 
 def main():
@@ -22,15 +26,10 @@ def main():
     parser.add_argument("--port", type=int, default=PORT)
     args = parser.parse_args()
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind((args.host, args.port))
-        listener.listen()
-        print(f"스터디 채팅 서버 {args.host}:{args.port}", flush=True)
-        try:
-            serve(listener)
-        except KeyboardInterrupt:
-            print("\n서버를 종료합니다.")
+    try:
+        asyncio.run(serve(args.host, args.port))
+    except KeyboardInterrupt:
+        print("\n서버를 종료합니다.")
 
 
 if __name__ == "__main__":

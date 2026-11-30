@@ -44,9 +44,14 @@ class LobbyView(ttk.Frame):
             app.status.set("입장할 방을 선택하세요.")
 
     def show_rooms(self, rooms):
+        selected = self.rooms.curselection()
+        selected_name = self.rooms.get(selected[0]) if selected else None
         self.rooms.delete(0, tk.END)
-        for room in rooms:
+        for index, room in enumerate(rooms):
             self.rooms.insert(tk.END, room)
+            if room == selected_name:
+                self.rooms.selection_set(index)
+                self.rooms.see(index)
 
 
 class ChatView(ttk.Frame):

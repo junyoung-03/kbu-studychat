@@ -18,25 +18,29 @@ def process_request(state, session, line):
     if command == "QUIT":
         return False
 
-    # 잠금 안에서는 상태를 바꾸고 큐에 넣는다. 소켓 송신은 별도 스레드가 한다.
-    with state.lock:
-        if command == "ID":
-            error = state.register(session, args[0]) if valid_name(args[0]) else "Bad_Format"
-            reply = "Success:Reg_ID"
-        elif session.user_id is None:
-            error, reply = "Need_ID", ""
-        elif command in ("CREATE", "JOIN"):
-            change = state.create if command == "CREATE" else lambda name: state.join(session, name)
-            error = change(args[0]) if valid_name(args[0]) else "Bad_Format"
-            reply = f"Success:{command}"
-        elif command == "LIST":
-            error, reply = None, f"Success:LIST:{state.list_rooms()}"
-        elif command == "LEAVE":
-            error, reply = state.leave(session), "Success:LEAVE"
-        else:  # BR
-            error = broadcast(state, session, *args)
-            reply = "Success:BR"
-        session.send(f"Fail:{error}" if error else reply)
+    # 상태 갱신과 큐 추가를 끝낸 뒤 이벤트 루프가 다른 요청을 처리한다.
+    if command == "ID":
+        error = state.register(session, args[0]) if valid_name(args[0]) else "Bad_Format"
+        reply = "Success:Reg_ID"
+    elif session.user_id is None:
+        error, reply = "Need_ID", ""
+    elif command in ("CREATE", "JOIN"):
+        change = state.create if command == "CREATE" else lambda name: state.join(session, name)
+        error = change(args[0]) if valid_name(args[0]) else "Bad_Format"
+        reply = f"Success:{command}"
+    elif command == "LIST":
+        error, reply = None, f"Success:LIST:{state.list_rooms()}"
+    elif command == "LEAVE":
+        error, reply = state.leave(session), "Success:LEAVE"
+    else:  # BR
+        error = broadcast(state, session, *args)
+        reply = "Success:BR"
+    session.send(f"Fail:{error}" if error else reply)
+    if command == "CREATE" and not error:
+        update = f"Event:ROOMS:{state.list_rooms()}"
+        for user in state.users.values():
+            if user.room is None:
+                user.send(update)
     return True
 
 
